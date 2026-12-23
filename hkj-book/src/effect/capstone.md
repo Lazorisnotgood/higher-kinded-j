@@ -9,6 +9,7 @@ _One service method that takes an order through six steps, each in the shape its
 - Bring a `ValidationPath`, an `EitherPath` and a `VTaskPath` onto one `VResultPath`
 - Say what each outcome has done: what was charged, what was saved and who was told
 - Keep a step that may fail from failing the order
+- Answer each outcome over HTTP with a status of its own
 ~~~
 
 ~~~admonish example title="See Example Code"
@@ -178,6 +179,44 @@ The method is short because it does not do three things, and a real service need
 - **The check in find is not a lock.** Two calls for one order at the same moment can both find it `NEW`, and then both charge. An idempotency key sent with the charge is the usual remedy, since a gateway that takes one charges once for a key however often it is asked.
 - **No transaction spans the charge.** Find and save are two calls to the repository, with a call to another company between them. A save that throws leaves a charged card and an order that says `NEW`, and the run throws. `OrderServiceTest` holds that. The receipt's reference is what a reconciliation job would match on.
 - **One time limit serves four calls.** The rate service, the courier, the gateway and the notifier all take the same `limit`. A real service gives each its own.
+
+---
+
+## At the Spring boundary {#spring-boundary}
+
+The method returns a path, and a controller is where the path runs. The [Spring Boot starter](../spring/spring_boot_integration.md) writes an `EitherPath` a controller returns as the response. It has no handler for a `VResultPath`, so the controller converts at the edge, as the [VResultPath page](path_vresult.md) said:
+
+```java
+{{#include ../../../hkj-examples/src/test/java/org/higherkindedj/example/book/effect/capstone/OrderController.java:controller}}
+```
+
+`toEitherPath()` runs the path on the request's thread and keeps the typed `Left`. The starter writes a `Right` as its value with status 200, and a `Left` as an error body with a status chosen for the error's type.
+
+`OrderError` knows nothing of HTTP, so each case's status is set where the application is configured:
+
+```properties
+{{#include ../../../hkj-examples/src/test/resources/effect-capstone-statuses.properties:statuses}}
+```
+
+`NotFound` needs no entry: the starter reads "not found" in the name of a class and answers 404. An error that nothing maps is answered 400. [Error Status Mapping](../spring/spring_boot_integration.md#error-status-mapping) has every rule, including an annotation for an error type that may know its own status.
+
+Here are three requests for one order: a bad request, a good one, and the good one again.
+
+```text
+{{#include ../../../hkj-examples/src/test/resources/golden/effect-capstone-http.golden}}
+```
+
+Three things about those answers:
+
+- **A `Right` is written bare, and a `Left` in an envelope.** The 200 is the `Placed` record. Each refusal is `success` and `error`, in an order that is not fixed.
+- **The body does not name the case.** `error` holds the record's fields, so `AlreadyPaid` and `AlreadyShipped`, both 409, look the same to a caller. Give each case its own status, or a field that names it, where a caller must tell them apart.
+- **A run that throws is not a `Left`.** A gateway that throws leaves the controller as an exception, and Spring's own error handling answers it.
+
+`OrderControllerTest` is a `@WebMvcTest` slice that holds the status of every case and the transcript, and [Slice Testing with `@WebMvcTest`](../spring/spring_boot_integration.md#slice-testing-with-webmvctest) says how such a test is set up:
+
+```java
+{{#include ../../../hkj-examples/src/test/java/org/higherkindedj/example/book/effect/capstone/OrderControllerTest.java:declined}}
+```
 
 ~~~admonish tip title="You can ship now"
 You have a whole service method on one typed railway, with a test for what each outcome has charged, saved and sent. Every line of it came from a page you have read. The rest of the chapter is for when a task sends you there.
